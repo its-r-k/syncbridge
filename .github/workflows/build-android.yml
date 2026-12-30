@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # only used to publish the APK to the apk-downloads branch
 
 jobs:
   build-android:
@@ -38,6 +38,22 @@ jobs:
           name: SyncBridge-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
+
+      # Easy phone download: keep the newest debug APK on the apk-downloads branch
+      # (https://github.com/<owner>/syncbridge/raw/apk-downloads/SyncBridge-debug.apk).
+      - name: Publish APK to apk-downloads branch
+        if: github.event_name != 'pull_request'
+        run: |
+          set -e
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          mkdir -p /tmp/out && cp "$APK" /tmp/out/SyncBridge-debug.apk
+          cd /tmp/out
+          git init -q
+          git checkout -q -b apk-downloads
+          printf 'Built from %s (%s)\n' "${GITHUB_SHA}" "${GITHUB_REF_NAME}" > BUILD.txt
+          git add .
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "APK from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" apk-downloads
 
       # Signed release only when the signing secrets exist (Settings > Secrets > Actions).
       - name: Decode release keystore

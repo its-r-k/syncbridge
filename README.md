@@ -61,8 +61,10 @@ Allow Python through the Windows firewall on *private* networks when Windows ask
 
 ## Get the APK
 
-Every push runs **Build SyncBridge Android APK** in GitHub Actions. Open the run under the
-*Actions* tab and download **SyncBridge-debug-apk**. It is debug-signed with a key made on the
+Every push runs **Build SyncBridge Android APK** in GitHub Actions. The newest debug APK is
+also put on the `apk-downloads` branch, so on the phone you can open
+`https://github.com/its-r-k/syncbridge/raw/apk-downloads/SyncBridge-debug.apk`
+(or open the run under the *Actions* tab and download **SyncBridge-debug-apk**). It is debug-signed with a key made on the
 build machine, so if Android refuses an update, uninstall the old app first.
 
 For a stable signed release, add these repository secrets (Settings → Secrets and variables →
