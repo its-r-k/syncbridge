@@ -1,30 +1,31 @@
 package com.syncbridge.android.services
 
+import android.annotation.SuppressLint
 import android.content.Context
-import android.media.*
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.util.Base64
 import android.util.Log
 import com.google.gson.JsonObject
 import com.syncbridge.android.core.MessageType
 import com.syncbridge.android.core.SyncBridgeClient
 import com.syncbridge.android.core.SyncMessage
-import kotlinx.coroutines.*
-import java.nio.ByteBuffer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
- * Routes active phone call audio (WhatsApp, Skype, cellular, etc.) to the PC.
+ * Two-way voice link between phone and PC (phone mic -> PC speakers, PC mic -> phone speaker).
  *
- * Strategy:
- * 1. Use AudioRecord with VOICE_COMMUNICATION source to capture call audio.
- *    On Android 10+, VOICE_CALL source may also capture call downlink (requires MODIFY_AUDIO_SETTINGS).
- * 2. Use AudioTrack to play PC mic audio back into the call.
- * 3. For WhatsApp/Skype: use Accessibility Service to detect active calls
- *    and prompt the user to route audio via Bluetooth/SyncBridge.
- *
- * Note: Full duplex call audio capture requires the CAPTURE_AUDIO_OUTPUT permission
- * which is only available to system apps or via adb. The workaround for user-space
- * apps is to use Android's built-in Bluetooth audio routing: the app registers
- * as a Bluetooth headset and the phone routes call audio to it.
+ * Limitation: Android does not let normal apps capture the audio of a cellular or
+ * WhatsApp call (CAPTURE_AUDIO_OUTPUT is for system apps only). So this streams the
+ * phone's microphone, not the other caller's voice. Use speaker-phone in a call, or
+ * use it as a wireless mic for the PC.
  */
 class CallTransferService(
     private val context: Context,
@@ -34,114 +35,107 @@ class CallTransferService(
     private val TAG = "CallTransfer"
 
     private val SAMPLE_RATE = 16000
-    private val CHANNEL_CONFIG = android.media.AudioFormat.CHANNEL_IN_MONO
-    private val AUDIO_FORMAT = android.media.AudioFormat.ENCODING_PCM_16BIT
-    private val BUFFER_SIZE = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT) * 2
+    private val BUFFER_SIZE = AudioRecord.getMinBufferSize(
+        SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+    ).coerceAtLeast(3200) * 2
 
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
     private var captureJob: Job? = null
-    private var active = false
+    @Volatile private var active = false
 
+    @SuppressLint("MissingPermission") // checked by SyncBridgeService before calling
     fun startCallTransfer() {
         if (active) return
-        active = true
-
-        // Configure audio session for call routing
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        audioManager.isSpeakerphoneOn = false
-
-        startCapture()
-        startPlayback()
-
-        Log.d(TAG, "Call transfer started")
-
-        // Notify PC
-        scope.launch {
-            client.send(SyncMessage(
-                type = MessageType.CallTransfer,
-                payload = JsonObject().apply {
-                    addProperty("action", "start")
-                    addProperty("sampleRate", SAMPLE_RATE)
-                }
-            ))
+        try {
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, BUFFER_SIZE
+            )
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                record.release()
+                Log.e(TAG, "Microphone not available")
+                return
+            }
+            audioRecord = record
+            audioTrack = buildTrack()
+            active = true
+            record.startRecording()
+            audioTrack?.play()
+        } catch (e: Exception) {
+            Log.e(TAG, "Audio start failed: ${e.message}")
+            stopCallTransfer()
+            return
         }
-    }
 
-    private fun startCapture() {
-        audioRecord = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT, BUFFER_SIZE
-        )
-        audioRecord?.startRecording()
+        scope.launch {
+            client.send(SyncMessage(MessageType.CallTransfer, JsonObject().apply {
+                addProperty("action", "start")
+                addProperty("sampleRate", SAMPLE_RATE)
+            }))
+        }
 
         captureJob = scope.launch(Dispatchers.IO) {
-            val buffer = ByteArray(BUFFER_SIZE)
+            val buffer = ByteArray(BUFFER_SIZE / 2)
             while (active && isActive) {
                 val read = audioRecord?.read(buffer, 0, buffer.size) ?: break
                 if (read > 0) {
-                    val chunk = Base64.encodeToString(buffer.copyOf(read), Base64.NO_WRAP)
-                    client.send(SyncMessage(
-                        type = MessageType.CallTransfer,
-                        payload = JsonObject().apply {
-                            addProperty("action", "chunk")
-                            addProperty("data", chunk)
-                            addProperty("sampleRate", SAMPLE_RATE)
-                        }
-                    ))
+                    client.send(SyncMessage(MessageType.CallTransfer, JsonObject().apply {
+                        addProperty("action", "chunk")
+                        addProperty("data", Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP))
+                        addProperty("sampleRate", SAMPLE_RATE)
+                    }))
                 }
             }
         }
+        Log.d(TAG, "Audio link started")
     }
 
-    private fun startPlayback() {
-        audioTrack = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                android.media.AudioFormat.Builder()
-                    .setSampleRate(SAMPLE_RATE)
-                    .setEncoding(AUDIO_FORMAT)
-                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(BUFFER_SIZE)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        audioTrack?.play()
-    }
+    private fun buildTrack(): AudioTrack = AudioTrack.Builder()
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        )
+        .setAudioFormat(
+            AudioFormat.Builder()
+                .setSampleRate(SAMPLE_RATE)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+        )
+        .setBufferSizeInBytes(BUFFER_SIZE)
+        .setTransferMode(AudioTrack.MODE_STREAM)
+        .build()
 
-    /**
-     * Called when an audio chunk arrives from the PC (PC mic → phone call).
-     */
+    /** PCM 16-bit mono 16 kHz from the PC microphone. */
     fun playIncomingChunk(base64Data: String) {
-        val pcm = Base64.decode(base64Data, Base64.DEFAULT)
-        audioTrack?.write(pcm, 0, pcm.size)
+        if (!active || base64Data.isEmpty()) return
+        try {
+            val pcm = Base64.decode(base64Data, Base64.DEFAULT)
+            audioTrack?.write(pcm, 0, pcm.size)
+        } catch (e: Exception) {
+            Log.w(TAG, "Bad audio chunk: ${e.message}")
+        }
     }
 
     fun stopCallTransfer() {
+        val wasActive = active
         active = false
         captureJob?.cancel()
-        audioRecord?.stop()
+        captureJob = null
+        try { audioRecord?.stop() } catch (_: Exception) {}
         audioRecord?.release()
-        audioTrack?.stop()
+        audioRecord = null
+        try { audioTrack?.stop() } catch (_: Exception) {}
         audioTrack?.release()
-
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioManager.mode = AudioManager.MODE_NORMAL
-
-        scope.launch {
-            client.send(SyncMessage(
-                type = MessageType.CallTransfer,
-                payload = JsonObject().apply { addProperty("action", "stop") }
-            ))
+        audioTrack = null
+        if (wasActive) {
+            scope.launch {
+                client.send(SyncMessage(MessageType.CallTransfer, JsonObject().apply { addProperty("action", "stop") }))
+            }
         }
-
-        Log.d(TAG, "Call transfer stopped")
+        Log.d(TAG, "Audio link stopped")
     }
 }
