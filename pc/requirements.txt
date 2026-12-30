@@ -1,0 +1,11 @@
+# Required
+cryptography>=41
+# Recommended
+zeroconf>=0.131     # lets the phone find the PC by itself
+pyperclip>=1.8      # clipboard sync (falls back to the window's clipboard without it)
+Pillow>=10          # shows camera / screen frames in the window
+# Optional
+pynput>=1.7         # "phone as keyboard" (only with --allow-keyboard)
+sounddevice>=0.4    # audio link
+numpy>=1.24         # needed by sounddevice and pyvirtualcam
+pyvirtualcam>=0.11  # use the phone camera as a webcam (needs OBS Virtual Camera on Windows)
