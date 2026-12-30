@@ -12,7 +12,6 @@ import com.syncbridge.android.core.SyncBridgeClient
 import com.syncbridge.android.core.SyncMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
 /**
@@ -26,6 +25,7 @@ class ClipboardSyncService(
 ) {
     private val TAG = "ClipboardSync"
     private var lastHash = ""
+    private var listening = false
 
     private val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE)
             as ClipboardManager
@@ -34,17 +34,26 @@ class ClipboardSyncService(
         onClipboardChanged()
     }
 
+    // Android 10+ only lets an app read the clipboard while it is on screen, so phone -> PC
+    // sync happens while SyncBridge is open (and through sendCurrent()). PC -> phone works always.
     fun start() {
+        if (listening) return
         clipboardManager.addPrimaryClipChangedListener(listener)
+        listening = true
         Log.d(TAG, "Clipboard sync started")
     }
 
     fun stop() {
+        if (!listening) return
         clipboardManager.removePrimaryClipChangedListener(listener)
+        listening = false
     }
 
-    private fun onClipboardChanged() {
-        val clip = clipboardManager.primaryClip ?: return
+    /** Sends whatever is on the clipboard now. Call while the app is in the foreground. */
+    fun sendCurrent() = onClipboardChanged(force = true)
+
+    private fun onClipboardChanged(force: Boolean = false) {
+        val clip = try { clipboardManager.primaryClip } catch (e: SecurityException) { null } ?: return
         if (clip.itemCount == 0) return
 
         val item = clip.getItemAt(0)
@@ -52,7 +61,7 @@ class ClipboardSyncService(
 
         if (!text.isNullOrEmpty()) {
             val hash = sha256(text).take(16)
-            if (hash == lastHash) return
+            if (hash == lastHash && !force) return
             lastHash = hash
 
             scope.launch {
@@ -81,7 +90,7 @@ class ClipboardSyncService(
                 lastHash = hash
                 val clip = ClipData.newPlainText("SyncBridge", content)
                 clipboardManager.setPrimaryClip(clip)
-                Log.d(TAG, "Clipboard received from PC: ${content.take(50)}")
+                Log.d(TAG, "Clipboard received from PC (${content.length} chars)")
             }
             "image" -> {
                 // Android clipboard images require content provider — store as file and paste URI
@@ -89,7 +98,8 @@ class ClipboardSyncService(
                     val bytes = Base64.decode(content, Base64.DEFAULT)
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     // Save to cache and create content URI
-                    val file = java.io.File(context.cacheDir, "syncbridge_clip.png")
+                    val dir = java.io.File(context.cacheDir, "images").apply { mkdirs() }
+                    val file = java.io.File(dir, "syncbridge_clip.png")
                     file.outputStream().use {
                         bmp?.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                     }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two linked rounded squares (phone + PC) joined by a bridge line -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M30,38h14a4,4 0,0 1,4 4v24a4,4 0,0 1,-4 4h-14a4,4 0,0 1,-4 -4v-24a4,4 0,0 1,4 -4z" />
+    <path
+        android:fillColor="#FF93C5FD"
+        android:pathData="M62,42h18a4,4 0,0 1,4 4v14a4,4 0,0 1,-4 4h-18a4,4 0,0 1,-4 -4v-14a4,4 0,0 1,4 -4z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M48,52h10v4h-10z" />
+</vector>
